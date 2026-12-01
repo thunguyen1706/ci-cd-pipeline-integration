@@ -1,0 +1,56 @@
+name: Build, deploy, and verify
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      TF_IN_AUTOMATION: "true"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.5
+          terraform_wrapper: false
+
+      - name: Build application image
+        run: |
+          image_id=$(docker build --quiet --tag "pipeline-demo:$GITHUB_SHA" .)
+          echo "TF_VAR_image_id=$image_id" >> "$GITHUB_ENV"
+          echo "Built pipeline-demo:$GITHUB_SHA ($image_id)"
+
+      - name: Initialize and validate Terraform
+        working-directory: infra
+        run: |
+          terraform fmt -check
+          terraform init -input=false
+          terraform validate
+
+      - name: Apply Terraform
+        working-directory: infra
+        run: terraform apply -input=false -auto-approve
+
+      - name: Verify running container and HTTP response
+        run: bash scripts/verify.sh "$(terraform -chdir=infra output -raw app_url)"
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker logs ci-cd-pipeline-web || true
+
+      - name: Destroy demo deployment
+        if: ${{ always() && hashFiles('infra/terraform.tfstate') != '' }}
+        working-directory: infra
+        run: terraform destroy -input=false -auto-approve
